@@ -1,0 +1,779 @@
+name: Build PexVisuas APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Create PexVisuas
+        run: |
+          mkdir -p app/src/main/java/com/pex/visuas
+          mkdir -p app/src/main/res/drawable
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "PexVisuas"
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3'
+          }
+
+          android {
+              namespace 'com.pex.visuas'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId "com.pex.visuas"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission
+                  android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+
+              <uses-permission
+                  android:name="android.permission.FOREGROUND_SERVICE"/>
+
+              <uses-permission
+                  android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+
+              <uses-permission
+                  android:name="android.permission.POST_NOTIFICATIONS"/>
+
+              <application
+                  android:label="PexVisuas"
+                  android:icon="@drawable/logo"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+
+                  </activity>
+
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="User controlled visible crosshair overlay"/>
+
+                  </service>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/drawable/logo.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+
+              <path
+                  android:fillColor="#101010"
+                  android:pathData="M0,0H108V108H0Z"/>
+
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:fillType="evenOdd"
+                  android:pathData="M32,22H60Q81,22 81,43Q81,64 60,64H45V86H32ZM45,35V51H60Q68,51 68,43Q68,35 60,35Z"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/java/com/pex/visuas/MainActivity.java <<'EOF'
+          package com.pex.visuas;
+
+          import android.app.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.content.*;
+          import android.net.Uri;
+          import android.provider.Settings;
+          import android.content.res.ColorStateList;
+
+          public class MainActivity extends Activity {
+
+              LinearLayout root;
+              SharedPreferences prefs;
+              Preview preview;
+              TextView sizeLabel;
+              TextView status;
+
+              int white = Color.WHITE;
+              int gray = Color.rgb(157,157,157);
+              int panel = Color.rgb(24,24,24);
+
+              int dp(int n) {
+                  return Math.round(n *
+                      getResources().getDisplayMetrics().density);
+              }
+
+              GradientDrawable background(int color, int radius) {
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(color);
+                  d.setCornerRadius(dp(radius));
+                  return d;
+              }
+
+              TextView text(String value, int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(value);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setPadding(0,dp(8),0,dp(8));
+                  return t;
+              }
+
+              void title(String value) {
+                  TextView t = text(value,13,gray);
+                  t.setTypeface(Typeface.DEFAULT_BOLD);
+                  t.setLetterSpacing(0.12f);
+                  t.setPadding(0,dp(24),0,dp(12));
+                  root.addView(t);
+              }
+
+              Button button(String value, boolean light) {
+                  Button b = new Button(this);
+                  b.setText(value);
+                  b.setTextSize(13);
+                  b.setAllCaps(false);
+                  b.setTextColor(light ? Color.BLACK : white);
+                  b.setBackground(background(
+                      light ? white : panel,14));
+                  b.setMinWidth(0);
+                  b.setMinimumWidth(0);
+                  b.setPadding(dp(5),0,dp(5),0);
+
+                  LinearLayout.LayoutParams p =
+                      new LinearLayout.LayoutParams(-1,dp(52));
+
+                  p.setMargins(0,dp(5),0,dp(5));
+                  b.setLayoutParams(p);
+                  return b;
+              }
+
+              Switch toggle(String label, String key,
+                            boolean initial) {
+
+                  Switch s = new Switch(this);
+                  s.setText(label);
+                  s.setTextColor(white);
+                  s.setTextSize(16);
+                  s.setPadding(dp(14),dp(14),dp(14),dp(14));
+                  s.setBackground(background(panel,14));
+                  s.setChecked(prefs.getBoolean(key,initial));
+
+                  s.setThumbTintList(
+                      ColorStateList.valueOf(white));
+
+                  s.setTrackTintList(new ColorStateList(
+                      new int[][] {
+                          {android.R.attr.state_checked},
+                          {}
+                      },
+                      new int[] {
+                          0xFF909090,
+                          0xFF383838
+                      }
+                  ));
+
+                  LinearLayout.LayoutParams p =
+                      new LinearLayout.LayoutParams(-1,-2);
+
+                  p.setMargins(0,dp(4),0,dp(4));
+                  s.setLayoutParams(p);
+
+                  s.setOnCheckedChangeListener((v,checked)-> {
+                      prefs.edit().putBoolean(key,checked).apply();
+                      preview.invalidate();
+                  });
+
+                  root.addView(s);
+                  return s;
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+
+                  prefs = getSharedPreferences("pex",MODE_PRIVATE);
+
+                  getWindow().setStatusBarColor(0xFF080808);
+                  getWindow().setNavigationBarColor(0xFF080808);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(0xFF080808);
+
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(22),dp(24),dp(22),dp(35));
+
+                  scroll.addView(root);
+                  setContentView(scroll);
+
+                  TextView logo = text("PexVisuas",34,white);
+                  logo.setTypeface(Typeface.DEFAULT_BOLD);
+                  root.addView(logo);
+
+                  root.addView(text(
+                      "BLACK & WHITE  /  VERSION 1.0",
+                      12,gray));
+
+                  title("ПРЕДПРОСМОТР");
+
+                  preview = new Preview(this);
+                  preview.setBackground(background(panel,18));
+
+                  root.addView(preview,
+                      new LinearLayout.LayoutParams(-1,dp(190)));
+
+                  title("ПРИЦЕЛ");
+
+                  toggle("Показывать прицел","cross",true);
+                  toggle("Центральная точка","dot",false);
+                  toggle("Чёрная обводка","outline",true);
+
+                  int size = prefs.getInt("size",14);
+
+                  sizeLabel = text(
+                      "Размер прицела: " + size,15,white);
+
+                  root.addView(sizeLabel);
+
+                  SeekBar seek = new SeekBar(this);
+                  seek.setMax(36);
+                  seek.setProgress(size-4);
+
+                  seek.setProgressTintList(
+                      ColorStateList.valueOf(white));
+
+                  seek.setThumbTintList(
+                      ColorStateList.valueOf(white));
+
+                  seek.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+
+                      public void onProgressChanged(
+                          SeekBar bar,int progress,boolean user) {
+
+                          int n = progress+4;
+                          prefs.edit().putInt("size",n).apply();
+
+                          sizeLabel.setText(
+                              "Размер прицела: " + n);
+
+                          preview.invalidate();
+                      }
+
+                      public void onStartTrackingTouch(SeekBar b) {}
+                      public void onStopTrackingTouch(SeekBar b) {}
+                  });
+
+                  root.addView(seek);
+
+                  title("РАСТЯГ — ПРЕДПРОСМОТР");
+
+                  LinearLayout row = new LinearLayout(this);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+
+                  String[] names = {
+                      "4:3","5:4","16:10","16:9"
+                  };
+
+                  float[] ratios = {
+                      4f/3f,5f/4f,16f/10f,16f/9f
+                  };
+
+                  TextView ratioLabel = text(
+                      "Выбрано: " +
+                      prefs.getString("ratioName","16:9"),
+                      14,gray);
+
+                  for(int i=0;i<names.length;i++) {
+
+                      final int index = i;
+                      Button b = button(names[i],false);
+
+                      LinearLayout.LayoutParams p =
+                          new LinearLayout.LayoutParams(
+                              0,dp(48),1f);
+
+                      p.setMargins(dp(3),0,dp(3),0);
+                      b.setLayoutParams(p);
+
+                      b.setOnClickListener(v-> {
+
+                          prefs.edit()
+                              .putFloat("ratio",ratios[index])
+                              .putString("ratioName",names[index])
+                              .apply();
+
+                          ratioLabel.setText(
+                              "Выбрано: " + names[index]);
+
+                          preview.invalidate();
+                      });
+
+                      row.addView(b);
+                  }
+
+                  root.addView(row);
+                  root.addView(ratioLabel);
+
+                  root.addView(text(
+                      "Пропорции меняются только в предпросмотре.",
+                      12,gray));
+
+                  title("УПРАВЛЕНИЕ");
+
+                  status = text("",14,gray);
+                  root.addView(status);
+
+                  Button permission = button(
+                      "Разрешить поверх приложений",false);
+
+                  permission.setOnClickListener(v-> {
+
+                      Intent intent = new Intent(
+                          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                          Uri.parse("package:"+getPackageName()));
+
+                      try {
+                          startActivity(intent);
+                      } catch(Exception e) {
+                          startActivity(new Intent(
+                              Settings.ACTION_SETTINGS));
+                      }
+                  });
+
+                  root.addView(permission);
+
+                  Button start = button(
+                      "ЗАПУСТИТЬ ПРИЦЕЛ",true);
+
+                  start.setOnClickListener(v-> {
+
+                      if(!Settings.canDrawOverlays(this)) {
+
+                          Toast.makeText(this,
+                              "Сначала разреши показ поверх приложений",
+                              Toast.LENGTH_LONG).show();
+                          return;
+                      }
+
+                      if(!prefs.getBoolean("cross",true)) {
+                          Toast.makeText(this,
+                              "Включи прицел в настройках",
+                              Toast.LENGTH_SHORT).show();
+                          return;
+                      }
+
+                      Intent service = new Intent(
+                          this,OverlayService.class);
+
+                      startForegroundService(service);
+                  });
+
+                  root.addView(start);
+
+                  Button stop = button("ОСТАНОВИТЬ",false);
+
+                  stop.setOnClickListener(v-> {
+
+                      stopService(new Intent(
+                          this,OverlayService.class));
+
+                      Toast.makeText(this,
+                          "Прицел остановлен",
+                          Toast.LENGTH_SHORT).show();
+                  });
+
+                  root.addView(stop);
+
+                  TextView footer = text(
+                      "PexVisuas  •  2026",12,gray);
+
+                  footer.setGravity(Gravity.CENTER);
+                  footer.setPadding(0,dp(25),0,dp(10));
+                  root.addView(footer);
+
+                  root.setAlpha(0f);
+                  root.animate().alpha(1f)
+                      .setDuration(450).start();
+
+                  if(Build.VERSION.SDK_INT>=33 &&
+                      checkSelfPermission(
+                          android.Manifest.permission.POST_NOTIFICATIONS)
+                          != android.content.pm.PackageManager
+                              .PERMISSION_GRANTED) {
+
+                      requestPermissions(new String[]{
+                          android.Manifest.permission.POST_NOTIFICATIONS
+                      },10);
+                  }
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+
+                  if(status!=null) {
+                      status.setText(
+                          Settings.canDrawOverlays(this)
+                          ? "Разрешение получено"
+                          : "Требуется разрешение на оверлей");
+                  }
+              }
+
+              class Preview extends View {
+
+                  Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                  Preview(Context c) {
+                      super(c);
+                  }
+
+                  @Override
+                  protected void onDraw(Canvas canvas) {
+
+                      super.onDraw(canvas);
+
+                      float x = getWidth()/2f;
+                      float y = getHeight()/2f;
+
+                      float ratio = prefs.getFloat(
+                          "ratio",16f/9f);
+
+                      float w = getWidth()*0.84f;
+                      float h = w/ratio;
+
+                      if(h>getHeight()*0.8f) {
+                          h=getHeight()*0.8f;
+                          w=h*ratio;
+                      }
+
+                      paint.setStyle(Paint.Style.FILL);
+                      paint.setColor(0xFF303030);
+
+                      canvas.drawRoundRect(
+                          x-w/2,y-h/2,x+w/2,y+h/2,
+                          dp(8),dp(8),paint);
+
+                      paint.setColor(0xFF555555);
+                      paint.setStrokeWidth(1f);
+
+                      for(int i=1;i<6;i++) {
+                          float xx=x-w/2+w*i/6;
+                          canvas.drawLine(
+                              xx,y-h/2,xx,y+h/2,paint);
+                      }
+
+                      for(int i=1;i<4;i++) {
+                          float yy=y-h/2+h*i/4;
+                          canvas.drawLine(
+                              x-w/2,yy,x+w/2,yy,paint);
+                      }
+
+                      Crosshair.draw(
+                          canvas,x,y,prefs,
+                          getResources()
+                              .getDisplayMetrics().density);
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/pex/visuas/Crosshair.java <<'EOF'
+          package com.pex.visuas;
+
+          import android.graphics.*;
+          import android.content.SharedPreferences;
+
+          public class Crosshair {
+
+              public static void draw(
+                  Canvas canvas,float x,float y,
+                  SharedPreferences prefs,float density) {
+
+                  if(!prefs.getBoolean("cross",true)) return;
+
+                  float size=prefs.getInt("size",14)*density;
+                  float gap=3*density;
+
+                  Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+
+                  boolean outline=prefs.getBoolean(
+                      "outline",true);
+
+                  for(int i=outline?0:1;i<2;i++) {
+
+                      p.setColor(i==0
+                          ? Color.BLACK : Color.WHITE);
+
+                      p.setStrokeWidth(
+                          (i==0?3.5f:1.7f)*density);
+
+                      canvas.drawLine(
+                          x-size,y,x-gap,y,p);
+
+                      canvas.drawLine(
+                          x+gap,y,x+size,y,p);
+
+                      canvas.drawLine(
+                          x,y-size,x,y-gap,p);
+
+                      canvas.drawLine(
+                          x,y+gap,x,y+size,p);
+
+                      if(prefs.getBoolean("dot",false)) {
+                          canvas.drawCircle(x,y,
+                              (i==0?2.1f:1.2f)*density,p);
+                      }
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/pex/visuas/OverlayService.java <<'EOF'
+          package com.pex.visuas;
+
+          import android.app.*;
+          import android.os.*;
+          import android.graphics.*;
+          import android.content.*;
+          import android.view.*;
+          import android.provider.Settings;
+
+          public class OverlayService extends Service {
+
+              WindowManager manager;
+              View overlay;
+              SharedPreferences prefs;
+
+              SharedPreferences.OnSharedPreferenceChangeListener
+                  listener;
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
+              }
+
+              @Override
+              public void onCreate() {
+
+                  super.onCreate();
+
+                  NotificationManager nm =
+                      getSystemService(NotificationManager.class);
+
+                  NotificationChannel channel =
+                      new NotificationChannel(
+                          "pex_overlay",
+                          "PexVisuas",
+                          NotificationManager.IMPORTANCE_LOW);
+
+                  nm.createNotificationChannel(channel);
+
+                  Intent open = new Intent(
+                      this,MainActivity.class);
+
+                  PendingIntent openApp =
+                      PendingIntent.getActivity(
+                          this,1,open,
+                          PendingIntent.FLAG_IMMUTABLE);
+
+                  Intent stop = new Intent(
+                      this,OverlayService.class);
+
+                  stop.setAction("STOP");
+
+                  PendingIntent stopService =
+                      PendingIntent.getService(
+                          this,2,stop,
+                          PendingIntent.FLAG_IMMUTABLE);
+
+                  Notification notification =
+                      new Notification.Builder(this,"pex_overlay")
+                          .setSmallIcon(
+                              android.R.drawable.ic_menu_view)
+                          .setContentTitle("PexVisuas")
+                          .setContentText("Прицел включён")
+                          .setContentIntent(openApp)
+                          .setOngoing(true)
+                          .addAction(
+                              android.R.drawable.ic_menu_close_clear_cancel,
+                              "Остановить",stopService)
+                          .build();
+
+                  startForeground(11,notification);
+
+                  if(!Settings.canDrawOverlays(this)) {
+                      stopSelf();
+                      return;
+                  }
+
+                  prefs=getSharedPreferences(
+                      "pex",MODE_PRIVATE);
+
+                  manager=(WindowManager)
+                      getSystemService(WINDOW_SERVICE);
+
+                  float density=getResources()
+                      .getDisplayMetrics().density;
+
+                  overlay=new View(this) {
+
+                      @Override
+                      protected void onDraw(Canvas canvas) {
+
+                          Crosshair.draw(
+                              canvas,
+                              getWidth()/2f,
+                              getHeight()/2f,
+                              prefs,density);
+                      }
+                  };
+
+                  int side=Math.round(94*density);
+
+                  WindowManager.LayoutParams params =
+                      new WindowManager.LayoutParams(
+                          side,side,
+                          WindowManager.LayoutParams
+                              .TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams
+                              .FLAG_NOT_FOCUSABLE |
+                          WindowManager.LayoutParams
+                              .FLAG_NOT_TOUCHABLE |
+                          WindowManager.LayoutParams
+                              .FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT);
+
+                  params.gravity=Gravity.CENTER;
+                  params.alpha=0.75f;
+
+                  try {
+                      manager.addView(overlay,params);
+                  } catch(Exception e) {
+                      stopSelf();
+                      return;
+                  }
+
+                  listener=(preferences,key)-> {
+                      if(overlay!=null)
+                          overlay.postInvalidate();
+                  };
+
+                  prefs.registerOnSharedPreferenceChangeListener(
+                      listener);
+              }
+
+              @Override
+              public int onStartCommand(
+                  Intent intent,int flags,int id) {
+
+                  if(intent!=null &&
+                      "STOP".equals(intent.getAction())) {
+                      stopSelf();
+                  }
+
+                  return START_NOT_STICKY;
+              }
+
+              @Override
+              public void onDestroy() {
+
+                  if(prefs!=null && listener!=null) {
+                      prefs.unregisterOnSharedPreferenceChangeListener(
+                          listener);
+                  }
+
+                  if(manager!=null && overlay!=null) {
+                      try {
+                          manager.removeView(overlay);
+                      } catch(Exception ignored) {}
+                  }
+
+                  stopForeground(STOP_FOREGROUND_REMOVE);
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk PexVisuas.apk
+
+      - name: Download PexVisuas
+        uses: actions/upload-artifact@v4
+        with:
+          name: PexVisuas-v1.0
+          path: PexVisuas.apk
