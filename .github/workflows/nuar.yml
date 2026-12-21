@@ -1,0 +1,823 @@
+name: Build SO2 Cheat
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install NDK and CMake
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then
+            SDKM="$(find "$ANDROID_HOME" -name sdkmanager 2>/dev/null | head -n 1)"
+          fi
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/example/overlay
+          mkdir -p app/src/main/cpp
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "SO2Cheat"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+          }
+          android {
+              namespace 'com.example.overlay'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.overlay"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 2
+                  versionName "2.0"
+                  ndk { abiFilters "arm64-v8a" }
+                  externalNativeBuild {
+                      cmake { cppFlags "-std=c++17" }
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              externalNativeBuild {
+                  cmake {
+                      path "src/main/cpp/CMakeLists.txt"
+                      version "3.22.1"
+                  }
+              }
+              buildTypes {
+                  release { minifyEnabled false }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <application android:label="SO2Cheat" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".OverlayService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="overlay"/>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/overlay/MainActivity.java
+          package com.example.overlay;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  Button btn = new Button(this);
+                  btn.setText("Start SO2 Cheat");
+                  btn.setOnClickListener(v -> {
+                      if (!Settings.canDrawOverlays(this)) {
+                          startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                  Uri.parse("package:" + getPackageName())));
+                      } else {
+                          startForegroundService(new Intent(this, OverlayService.class));
+                          finish();
+                      }
+                  });
+                  setContentView(btn);
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/overlay/OverlayService.java
+          package com.example.overlay;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.IBinder;
+          import android.util.DisplayMetrics;
+          import android.util.Log;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.widget.Button;
+          import android.widget.CheckBox;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          public class OverlayService extends Service {
+              static { System.loadLibrary("overlay"); }
+
+              public native boolean nativeAttach(String pkg);
+              public native void nativeDetach();
+              public native float[] nativeGetPlayers();
+              public native void nativeSetScreen(int w, int h);
+              public native void nativeSetAimEnabled(boolean en);
+              public native void nativeSetTeamCheck(boolean en);
+
+              public static final AtomicBoolean espEnabled = new AtomicBoolean(true);
+              public static final AtomicBoolean aimEnabled = new AtomicBoolean(false);
+              public static final AtomicBoolean teamCheck = new AtomicBoolean(true);
+
+              private WindowManager wm;
+              private View menuView;
+              private View fabView;
+              private EspView espView;
+              private WindowManager.LayoutParams menuParams;
+              private WindowManager.LayoutParams fabParams;
+              private WindowManager.LayoutParams espParams;
+              private boolean menuAttached = false;
+              private boolean fabAttached = false;
+              private boolean espAttached = false;
+
+              private static final int MIN_MENU_W = 200;
+              private static final int MIN_MENU_H = 220;
+              private static final int MAX_MENU_W = 700;
+              private static final int MAX_MENU_H = 1400;
+
+              @Override public void onCreate() {
+                  super.onCreate();
+                  startForeground(1, buildNotification());
+
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                  DisplayMetrics dm = getResources().getDisplayMetrics();
+
+                  espView = new EspView(this);
+                  espParams = new WindowManager.LayoutParams(
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.MATCH_PARENT,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                          PixelFormat.TRANSLUCENT);
+                  espParams.gravity = Gravity.TOP | Gravity.START;
+                  wm.addView(espView, espParams);
+                  espAttached = true;
+
+                  menuView = buildMenu();
+                  menuParams = new WindowManager.LayoutParams(
+                          dp(300),
+                          dp(560),
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+                  menuParams.gravity = Gravity.TOP | Gravity.START;
+                  menuParams.x = dp(20);
+                  menuParams.y = dp(100);
+                  wm.addView(menuView, menuParams);
+                  menuAttached = true;
+
+                  fabView = buildFab();
+                  fabParams = new WindowManager.LayoutParams(
+                          dp(56), dp(56),
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+                  fabParams.gravity = Gravity.TOP | Gravity.START;
+                  fabParams.x = dm.widthPixels - dp(72);
+                  fabParams.y = dp(100);
+
+                  nativeSetScreen(dm.widthPixels, dm.heightPixels);
+                  boolean ok = nativeAttach("com.axlebolt.standoff2");
+                  Log.i("SO2", "attach=" + ok);
+              }
+
+              private Notification buildNotification() {
+                  NotificationChannel ch = new NotificationChannel(
+                          "overlay", "Overlay", NotificationManager.IMPORTANCE_LOW);
+                  ((NotificationManager) getSystemService(NOTIFICATION_SERVICE))
+                          .createNotificationChannel(ch);
+                  return new Notification.Builder(this, "overlay")
+                          .setContentTitle("SO2 CHEAT")
+                          .setContentText("overlay running")
+                          .setSmallIcon(android.R.drawable.ic_menu_view)
+                          .build();
+              }
+
+              private int dp(int v) {
+                  return (int)(v * getResources().getDisplayMetrics().density);
+              }
+
+              private View buildMenu() {
+                  FrameLayout root = new FrameLayout(this);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(0xCC0D0D12);
+                  bg.setCornerRadius(dp(12));
+                  bg.setStroke(dp(1), 0xFF2A2A35);
+                  root.setBackground(bg);
+
+                  LinearLayout outer = new LinearLayout(this);
+                  outer.setOrientation(LinearLayout.VERTICAL);
+                  outer.setLayoutParams(new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT));
+
+                  LinearLayout header = new LinearLayout(this);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  header.setPadding(dp(12), dp(8), dp(6), dp(8));
+
+                  TextView title = new TextView(this);
+                  title.setText("SO2 CHEAT");
+                  title.setTextColor(0xFF8B5CF6);
+                  title.setTextSize(18);
+                  title.setLayoutParams(new LinearLayout.LayoutParams(
+                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                  title.setOnTouchListener(new View.OnTouchListener() {
+                      float dx, dy;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  dx = e.getRawX() - menuParams.x;
+                                  dy = e.getRawY() - menuParams.y;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  menuParams.x = (int)(e.getRawX() - dx);
+                                  menuParams.y = (int)(e.getRawY() - dy);
+                                  wm.updateViewLayout(menuView, menuParams);
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+                  header.addView(title);
+
+                  TextView minBtn = new TextView(this);
+                  minBtn.setText("—");
+                  minBtn.setTextColor(0xFFEEEEEE);
+                  minBtn.setTextSize(22);
+                  minBtn.setPadding(dp(12), 0, dp(12), 0);
+                  minBtn.setOnClickListener(v -> hideMenu());
+                  header.addView(minBtn);
+                  outer.addView(header);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                  LinearLayout content = new LinearLayout(this);
+                  content.setOrientation(LinearLayout.VERTICAL);
+                  content.setPadding(dp(12), 0, dp(12), dp(12));
+
+                  addCheck(content, "ESP", espEnabled.get(), v -> espEnabled.set(v));
+                  addCheck(content, "Aimbot", aimEnabled.get(),
+                          v -> { aimEnabled.set(v); nativeSetAimEnabled(v); });
+                  addCheck(content, "Team Check", teamCheck.get(),
+                          v -> { teamCheck.set(v); nativeSetTeamCheck(v); });
+
+                  TextView hint = new TextView(this);
+                  hint.setText("Drag corner to resize");
+                  hint.setTextColor(0xFF888888);
+                  hint.setTextSize(11);
+                  hint.setPadding(0, dp(10), 0, dp(6));
+                  content.addView(hint);
+
+                  Button exit = new Button(this);
+                  exit.setText("EXIT");
+                  exit.setTextColor(Color.WHITE);
+                  exit.setBackgroundColor(0xFF8B5CF6);
+                  exit.setOnClickListener(v -> stopSelf());
+                  content.addView(exit);
+
+                  scroll.addView(content);
+                  outer.addView(scroll);
+                  root.addView(outer);
+
+                  View grip = new View(this);
+                  GradientDrawable gripBg = new GradientDrawable();
+                  gripBg.setColor(0xAA8B5CF6);
+                  gripBg.setCornerRadius(dp(6));
+                  grip.setBackground(gripBg);
+                  FrameLayout.LayoutParams gripLp =
+                          new FrameLayout.LayoutParams(dp(28), dp(28));
+                  gripLp.gravity = Gravity.BOTTOM | Gravity.END;
+                  gripLp.setMargins(0, 0, dp(6), dp(6));
+                  root.addView(grip, gripLp);
+
+                  grip.setOnTouchListener(new View.OnTouchListener() {
+                      float startX, startY;
+                      int startW, startH;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  startX = e.getRawX();
+                                  startY = e.getRawY();
+                                  startW = menuParams.width;
+                                  startH = menuParams.height;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  int newW = (int)(startW + (e.getRawX() - startX));
+                                  int newH = (int)(startH + (e.getRawY() - startY));
+                                  newW = Math.max(dp(MIN_MENU_W), Math.min(dp(MAX_MENU_W), newW));
+                                  newH = Math.max(dp(MIN_MENU_H), Math.min(dp(MAX_MENU_H), newH));
+                                  menuParams.width = newW;
+                                  menuParams.height = newH;
+                                  wm.updateViewLayout(menuView, menuParams);
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+
+                  return root;
+              }
+
+              private View buildFab() {
+                  TextView fab = new TextView(this);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setShape(GradientDrawable.OVAL);
+                  bg.setColor(0xEE8B5CF6);
+                  bg.setStroke(dp(2), 0xFF1A1A22);
+                  fab.setBackground(bg);
+                  fab.setText("N");
+                  fab.setTextColor(Color.WHITE);
+                  fab.setTextSize(20);
+                  fab.setGravity(Gravity.CENTER);
+
+                  fab.setOnTouchListener(new View.OnTouchListener() {
+                      float downX, downY, startX, startY;
+                      boolean dragging = false;
+                      @Override public boolean onTouch(View v, MotionEvent e) {
+                          switch (e.getAction()) {
+                              case MotionEvent.ACTION_DOWN:
+                                  downX = e.getRawX();
+                                  downY = e.getRawY();
+                                  startX = fabParams.x;
+                                  startY = fabParams.y;
+                                  dragging = false;
+                                  return true;
+                              case MotionEvent.ACTION_MOVE:
+                                  float dx = e.getRawX() - downX;
+                                  float dy = e.getRawY() - downY;
+                                  if (Math.abs(dx) > dp(8) || Math.abs(dy) > dp(8)) dragging = true;
+                                  if (dragging) {
+                                      fabParams.x = (int)(startX + dx);
+                                      fabParams.y = (int)(startY + dy);
+                                      wm.updateViewLayout(fabView, fabParams);
+                                  }
+                                  return true;
+                              case MotionEvent.ACTION_UP:
+                                  if (!dragging) showMenu();
+                                  return true;
+                          }
+                          return false;
+                      }
+                  });
+
+                  return fab;
+              }
+
+              private void hideMenu() {
+                  if (menuAttached) {
+                      wm.removeView(menuView);
+                      menuAttached = false;
+                  }
+                  if (!fabAttached) {
+                      wm.addView(fabView, fabParams);
+                      fabAttached = true;
+                  }
+              }
+
+              private void showMenu() {
+                  if (fabAttached) {
+                      wm.removeView(fabView);
+                      fabAttached = false;
+                  }
+                  if (!menuAttached) {
+                      wm.addView(menuView, menuParams);
+                      menuAttached = true;
+                  }
+              }
+
+              private interface BoolConsumer { void accept(boolean v); }
+
+              private void addCheck(LinearLayout root, String text, boolean checked, BoolConsumer setter) {
+                  CheckBox cb = new CheckBox(this);
+                  cb.setText(text);
+                  cb.setTextColor(0xFFEEEEEE);
+                  cb.setChecked(checked);
+                  cb.setOnCheckedChangeListener((v, isChecked) -> setter.accept(isChecked));
+                  root.addView(cb);
+              }
+
+              @Override public void onDestroy() {
+                  nativeDetach();
+                  if (menuAttached) wm.removeView(menuView);
+                  if (fabAttached) wm.removeView(fabView);
+                  if (espAttached) wm.removeView(espView);
+                  super.onDestroy();
+              }
+
+              @Override public IBinder onBind(Intent i) { return null; }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/example/overlay/EspView.java
+          package com.example.overlay;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.view.View;
+
+          public class EspView extends View {
+              private final OverlayService service;
+              private final Paint box = new Paint();
+              private final Paint hp = new Paint();
+              private final Paint txt = new Paint();
+              private final Paint cross = new Paint();
+
+              public EspView(Context ctx) {
+                  super(ctx);
+                  service = (OverlayService) ctx;
+                  box.setColor(0xFF8B5CF6);
+                  box.setStyle(Paint.Style.STROKE);
+                  box.setStrokeWidth(3);
+                  box.setAntiAlias(true);
+                  hp.setColor(Color.GREEN);
+                  hp.setStyle(Paint.Style.FILL);
+                  txt.setColor(Color.WHITE);
+                  txt.setTextSize(30);
+                  txt.setAntiAlias(true);
+                  cross.setColor(0xFFFF4444);
+                  cross.setStyle(Paint.Style.STROKE);
+                  cross.setStrokeWidth(2);
+              }
+
+              @Override protected void onDraw(Canvas c) {
+                  super.onDraw(c);
+
+                  if (OverlayService.aimEnabled.get()) {
+                      float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                      c.drawCircle(cx, cy, 60, cross);
+                  }
+
+                  if (!OverlayService.espEnabled.get()) { invalidate(); return; }
+
+                  float[] players = service.nativeGetPlayers();
+                  if (players == null) { invalidate(); return; }
+
+                  int n = players.length / 8;
+                  for (int i = 0; i < n; i++) {
+                      float sx = players[i*8+0];
+                      float sy = players[i*8+1];
+                      float sw = players[i*8+2];
+                      float sh = players[i*8+3];
+                      float h  = players[i*8+4];
+                      float d  = players[i*8+6];
+
+                      float left = sx - sw / 2f;
+                      float top = sy - sh / 2f;
+                      float right = sx + sw / 2f;
+                      float bottom = sy + sh / 2f;
+
+                      c.drawRect(left, top, right, bottom, box);
+                      float barH = sh * (h / 100f);
+                      c.drawRect(left - 10, bottom - barH, left - 4, bottom, hp);
+                      c.drawText(String.format("%.0fm", d), left, top - 10, txt);
+                  }
+
+                  invalidate();
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/cpp/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.18)
+          project(overlay CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          add_library(overlay SHARED overlay.cpp)
+          target_link_libraries(overlay android log)
+          EOF
+
+          cat << 'EOF' > app/src/main/cpp/overlay.cpp
+          #include <jni.h>
+          #include <sys/uio.h>
+          #include <unistd.h>
+          #include <cstdio>
+          #include <cstring>
+          #include <cstdint>
+          #include <cmath>
+          #include <thread>
+          #include <atomic>
+          #include <mutex>
+          #include <chrono>
+          #include <vector>
+          #include <android/log.h>
+          #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "SO2", __VA_ARGS__)
+
+          struct Vec3 { float x, y, z; };
+
+          struct PlayerInfo {
+              float sx, sy, sw, sh;
+              float hp;
+              int team;
+              float dist;
+              float wx, wy, wz;
+          };
+
+          static pid_t g_pid = -1;
+          static uintptr_t g_base = 0;
+          static std::atomic<bool> g_running{false};
+          static std::atomic<bool> g_aim{false};
+          static std::atomic<bool> g_teamCheck{true};
+          static std::thread g_worker;
+          static std::mutex g_mtx;
+          static std::vector<PlayerInfo> g_players;
+          static float g_vm[16];
+          static Vec3 g_localPos;
+          static int g_sw = 1080, g_sh = 2400;
+
+          namespace off {
+              constexpr uintptr_t CurrentMatch     = 0x50;
+              constexpr uintptr_t LocalPlayer      = 0x94;
+              constexpr uintptr_t DictionaryEntities = 0x68;
+              constexpr uintptr_t EntityCount      = 0x8;
+              constexpr uintptr_t Player_IsDead    = 0x50;
+              constexpr uintptr_t Player_HP        = 0x44;
+              constexpr uintptr_t Player_Team      = 0x4C;
+              constexpr uintptr_t Player_Position  = 0x48;
+              constexpr uintptr_t Player_AimRot    = 0x404;
+              constexpr uintptr_t Camera           = 0x18;
+              constexpr uintptr_t Camera_Matrix    = 0xE8;
+              constexpr int MAX_ENTITIES = 64;
+          }
+
+          static bool rd(uintptr_t a, void* o, size_t n) {
+              if (!g_pid || !a) return false;
+              struct iovec l{ o, n }, r{ (void*)a, n };
+              return process_vm_readv(g_pid, &l, 1, &r, 1, 0) == (ssize_t)n;
+          }
+
+          static bool wr(uintptr_t a, const void* d, size_t n) {
+              if (!g_pid || !a) return false;
+              struct iovec l{ (void*)d, n }, r{ (void*)a, n };
+              return process_vm_writev(g_pid, &l, 1, &r, 1, 0) == (ssize_t)n;
+          }
+
+          static uintptr_t find_base(const char* pkg) {
+              char cmd[256];
+              snprintf(cmd, sizeof(cmd), "pidof %s", pkg);
+              FILE* f = popen(cmd, "r");
+              if (!f) return 0;
+              int pid = -1;
+              if (fscanf(f, "%d", &pid) != 1) { pclose(f); return 0; }
+              pclose(f);
+              g_pid = pid;
+
+              char path[64];
+              snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+              FILE* m = fopen(path, "r");
+              if (!m) return 0;
+              char line[512];
+              uintptr_t base = 0;
+              while (fgets(line, sizeof(line), m)) {
+                  if (strstr(line, "libil2cpp.so")) {
+                      sscanf(line, "%lx-", &base);
+                      break;
+                  }
+              }
+              fclose(m);
+              return base;
+          }
+
+          static bool w2s(const Vec3& w, float& ox, float& oy) {
+              float x = g_vm[0]*w.x + g_vm[4]*w.y + g_vm[8]*w.z + g_vm[12];
+              float y = g_vm[1]*w.x + g_vm[5]*w.y + g_vm[9]*w.z + g_vm[13];
+              float z = g_vm[3]*w.x + g_vm[7]*w.y + g_vm[11]*w.z + g_vm[15];
+              if (z < 0.1f) return false;
+              ox = g_sw * 0.5f + (x / z) * (g_sw * 0.5f);
+              oy = g_sh * 0.5f - (y / z) * (g_sh * 0.5f);
+              return ox >= 0 && ox <= g_sw && oy >= 0 && oy <= g_sh;
+          }
+
+          static void worker() {
+              while (g_running) {
+                  uintptr_t world = 0;
+                  if (!rd(g_base + off::CurrentMatch, &world, 8) || !world) {
+                      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                      continue;
+                  }
+
+                  uintptr_t local = 0;
+                  rd(world + off::LocalPlayer, &local, 8);
+                  if (local) rd(local + off::Player_Position, &g_localPos, sizeof(Vec3));
+
+                  uintptr_t cam = 0;
+                  rd(world + off::Camera, &cam, 8);
+                  if (cam) rd(cam + off::Camera_Matrix, g_vm, sizeof(g_vm));
+
+                  uintptr_t list = 0;
+                  rd(world + off::DictionaryEntities, &list, 8);
+
+                  std::vector<PlayerInfo> tmp;
+                  if (list) {
+                      int count = 0;
+                      rd(list + off::EntityCount, &count, 4);
+                      if (count > 0 && count <= off::MAX_ENTITIES) {
+                          for (int i = 0; i < count; i++) {
+                              uintptr_t ent = 0;
+                              rd(list + i * 8, &ent, 8);
+                              if (!ent) continue;
+                              int dead = 0;
+                              rd(ent + off::Player_IsDead, &dead, 4);
+                              if (dead) continue;
+                              int hp = 0;
+                              rd(ent + off::Player_HP, &hp, 4);
+                              if (hp <= 0) continue;
+                              int team = 0;
+                              rd(ent + off::Player_Team, &team, 4);
+                              Vec3 pos{};
+                              if (!rd(ent + off::Player_Position, &pos, sizeof(pos))) continue;
+                              Vec3 head{ pos.x, pos.y, pos.z + 1.6f };
+                              float sx, sy;
+                              if (!w2s(head, sx, sy)) continue;
+                              float dx = pos.x - g_localPos.x;
+                              float dy = pos.y - g_localPos.y;
+                              float dz = pos.z - g_localPos.z;
+                              float dist = sqrtf(dx*dx + dy*dy + dz*dz);
+                              float sh = 900.0f / (dist + 1.0f);
+                              float sw = sh * 0.5f;
+                              PlayerInfo pi{};
+                              pi.sx = sx; pi.sy = sy; pi.sw = sw; pi.sh = sh;
+                              pi.hp = (float)hp;
+                              pi.team = team;
+                              pi.dist = dist;
+                              pi.wx = pos.x; pi.wy = pos.y; pi.wz = pos.z;
+                              tmp.push_back(pi);
+                          }
+                      }
+                  }
+
+                  if (g_aim && local) {
+                      Vec3 best{};
+                      float bestD = 1e9f;
+                      bool found = false;
+                      for (auto& p : tmp) {
+                          float dx = p.wx - g_localPos.x;
+                          float dy = p.wy - g_localPos.y;
+                          float dz = p.wz + 1.6f - g_localPos.z;
+                          float d = sqrtf(dx*dx + dy*dy + dz*dz);
+                          if (d < bestD) { bestD = d; best = { p.wx, p.wy, p.wz + 1.6f }; found = true; }
+                      }
+                      if (found) {
+                          float dx = best.x - g_localPos.x;
+                          float dy = best.y - g_localPos.y;
+                          float dz = best.z - g_localPos.z;
+                          float yaw = atan2f(dy, dx) * 57.2958f;
+                          float pitch = atan2f(dz, sqrtf(dx*dx + dy*dy)) * 57.2958f;
+                          Vec3 rot{ pitch, yaw, 0 };
+                          wr(local + off::Player_AimRot, &rot, sizeof(rot));
+                      }
+                  }
+
+                  { std::lock_guard<std::mutex> lk(g_mtx); g_players = tmp; }
+                  std::this_thread::sleep_for(std::chrono::milliseconds(16));
+              }
+          }
+
+          extern "C" JNIEXPORT jboolean JNICALL
+          Java_com_example_overlay_OverlayService_nativeAttach(JNIEnv* env, jobject, jstring pkg) {
+              const char* c = env->GetStringUTFChars(pkg, nullptr);
+              uintptr_t base = find_base(c);
+              env->ReleaseStringUTFChars(pkg, c);
+              if (!base) return JNI_FALSE;
+              g_base = base;
+              g_running = true;
+              if (!g_worker.joinable()) g_worker = std::thread(worker);
+              LOGI("attached base=0x%lx pid=%d", g_base, g_pid);
+              return JNI_TRUE;
+          }
+
+          extern "C" JNIEXPORT void JNICALL
+          Java_com_example_overlay_OverlayService_nativeDetach(JNIEnv*, jobject) {
+              g_running = false;
+              if (g_worker.joinable()) g_worker.join();
+          }
+
+          extern "C" JNIEXPORT void JNICALL
+          Java_com_example_overlay_OverlayService_nativeSetScreen(JNIEnv*, jobject, jint w, jint h) {
+              g_sw = w; g_sh = h;
+          }
+
+          extern "C" JNIEXPORT void JNICALL
+          Java_com_example_overlay_OverlayService_nativeSetAimEnabled(JNIEnv*, jobject, jboolean en) {
+              g_aim = en;
+          }
+
+          extern "C" JNIEXPORT void JNICALL
+          Java_com_example_overlay_OverlayService_nativeSetTeamCheck(JNIEnv*, jobject, jboolean en) {
+              g_teamCheck = en;
+          }
+
+          extern "C" JNIEXPORT jfloatArray JNICALL
+          Java_com_example_overlay_OverlayService_nativeGetPlayers(JNIEnv* env, jobject) {
+              std::lock_guard<std::mutex> lk(g_mtx);
+              int n = (int)g_players.size();
+              jfloatArray arr = env->NewFloatArray(n * 8);
+              if (n > 0) {
+                  std::vector<float> buf(n * 8);
+                  for (int i = 0; i < n; i++) {
+                      auto& p = g_players[i];
+                      buf[i*8+0] = p.sx;
+                      buf[i*8+1] = p.sy;
+                      buf[i*8+2] = p.sw;
+                      buf[i*8+3] = p.sh;
+                      buf[i*8+4] = p.hp;
+                      buf[i*8+5] = (float)p.team;
+                      buf[i*8+6] = p.dist;
+                      buf[i*8+7] = p.wx;
+                  }
+                  env->SetFloatArrayRegion(arr, 0, n * 8, buf.data());
+              }
+              return arr;
+          }
+          EOF
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SO2Cheat-debug
+          path: app/build/outputs/apk/debug/*.apk
