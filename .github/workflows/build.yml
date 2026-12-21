@@ -1,4 +1,4 @@
-name: Build PexVisuas APK
+name: PexVisuas v1.1 APK
 
 on:
   push:
@@ -9,30 +9,43 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
-      - name: Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Check Android SDK
+        shell: bash
+        run: |
+          echo "Checking Android SDK"
+          echo "$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms"
+          ls "$ANDROID_HOME/build-tools"
 
-      - name: Install Android platform
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"
+          fi
 
-      - name: Gradle
+          if [ ! -d "$ANDROID_HOME/build-tools/34.0.0" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0"
+          fi
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
-      - name: Create PexVisuas
+      - name: Create Android Project
+        shell: bash
         run: |
           mkdir -p app/src/main/java/com/pex/visuas
           mkdir -p app/src/main/res/drawable
+
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -54,6 +67,12 @@ jobs:
           include ':app'
           EOF
 
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
+
           cat > app/build.gradle <<'EOF'
           plugins {
               id 'com.android.application' version '8.7.3'
@@ -67,8 +86,8 @@ jobs:
                   applicationId "com.pex.visuas"
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName "1.0"
+                  versionCode 2
+                  versionName "1.1"
               }
 
               compileOptions {
@@ -117,11 +136,12 @@ jobs:
 
                       <property
                           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                          android:value="User controlled visible crosshair overlay"/>
+                          android:value="User enabled visible crosshair overlay"/>
 
                   </service>
 
               </application>
+
           </manifest>
           EOF
 
@@ -133,13 +153,14 @@ jobs:
               android:viewportHeight="108">
 
               <path
-                  android:fillColor="#101010"
+                  android:fillColor="#080808"
                   android:pathData="M0,0H108V108H0Z"/>
 
               <path
                   android:fillColor="#FFFFFF"
                   android:fillType="evenOdd"
-                  android:pathData="M32,22H60Q81,22 81,43Q81,64 60,64H45V86H32ZM45,35V51H60Q68,51 68,43Q68,35 60,35Z"/>
+                  android:pathData="M30,20H59Q81,20 81,43Q81,65 59,65H44V88H30ZM44,34V51H59Q68,51 68,43Q68,34 59,34Z"/>
+
           </vector>
           EOF
 
@@ -153,162 +174,166 @@ jobs:
           import android.graphics.*;
           import android.graphics.drawable.*;
           import android.content.*;
-          import android.net.Uri;
-          import android.provider.Settings;
           import android.content.res.ColorStateList;
+          import android.provider.Settings;
+          import android.net.Uri;
 
           public class MainActivity extends Activity {
 
               LinearLayout root;
               SharedPreferences prefs;
               Preview preview;
-              TextView sizeLabel;
               TextView status;
 
               int white = Color.WHITE;
-              int gray = Color.rgb(157,157,157);
-              int panel = Color.rgb(24,24,24);
+              int gray = 0xFF999999;
+              int panel = 0xFF191919;
+              int black = 0xFF080808;
 
-              int dp(int n) {
-                  return Math.round(n *
-                      getResources().getDisplayMetrics().density);
+              int dp(int value) {
+                  return Math.round(
+                      value * getResources()
+                          .getDisplayMetrics().density);
               }
 
-              GradientDrawable background(int color, int radius) {
-                  GradientDrawable d = new GradientDrawable();
-                  d.setColor(color);
-                  d.setCornerRadius(dp(radius));
-                  return d;
+              GradientDrawable bg(int color,int radius) {
+
+                  GradientDrawable drawable =
+                      new GradientDrawable();
+
+                  drawable.setColor(color);
+                  drawable.setCornerRadius(dp(radius));
+
+                  return drawable;
               }
 
-              TextView text(String value, int size, int color) {
+              TextView text(String value,int size,int color) {
+
                   TextView t = new TextView(this);
+
                   t.setText(value);
                   t.setTextSize(size);
                   t.setTextColor(color);
-                  t.setPadding(0,dp(8),0,dp(8));
+                  t.setPadding(0,dp(7),0,dp(7));
+
                   return t;
               }
 
-              void title(String value) {
+              void section(String value) {
+
                   TextView t = text(value,13,gray);
+
                   t.setTypeface(Typeface.DEFAULT_BOLD);
-                  t.setLetterSpacing(0.12f);
-                  t.setPadding(0,dp(24),0,dp(12));
+                  t.setLetterSpacing(0.13f);
+                  t.setPadding(0,dp(23),0,dp(12));
+
                   root.addView(t);
               }
 
-              Button button(String value, boolean light) {
+              Button button(String value,boolean light) {
+
                   Button b = new Button(this);
+
                   b.setText(value);
-                  b.setTextSize(13);
                   b.setAllCaps(false);
-                  b.setTextColor(light ? Color.BLACK : white);
-                  b.setBackground(background(
-                      light ? white : panel,14));
+                  b.setTextSize(14);
+                  b.setTypeface(Typeface.DEFAULT_BOLD);
+                  b.setTextColor(light ? black : white);
+                  b.setBackground(bg(
+                      light ? white : panel,15));
+
                   b.setMinWidth(0);
                   b.setMinimumWidth(0);
-                  b.setPadding(dp(5),0,dp(5),0);
+                  b.setPadding(dp(6),0,dp(6),0);
 
                   LinearLayout.LayoutParams p =
-                      new LinearLayout.LayoutParams(-1,dp(52));
+                      new LinearLayout.LayoutParams(
+                          -1,dp(52));
 
                   p.setMargins(0,dp(5),0,dp(5));
+
                   b.setLayoutParams(p);
+
                   return b;
               }
 
-              Switch toggle(String label, String key,
-                            boolean initial) {
+              void toggle(
+                  String label,
+                  String key,
+                  boolean initial) {
 
                   Switch s = new Switch(this);
+
                   s.setText(label);
                   s.setTextColor(white);
                   s.setTextSize(16);
-                  s.setPadding(dp(14),dp(14),dp(14),dp(14));
-                  s.setBackground(background(panel,14));
-                  s.setChecked(prefs.getBoolean(key,initial));
+
+                  s.setPadding(
+                      dp(15),dp(15),
+                      dp(15),dp(15));
+
+                  s.setBackground(bg(panel,15));
+                  s.setChecked(
+                      prefs.getBoolean(key,initial));
 
                   s.setThumbTintList(
                       ColorStateList.valueOf(white));
 
-                  s.setTrackTintList(new ColorStateList(
-                      new int[][] {
-                          {android.R.attr.state_checked},
-                          {}
-                      },
-                      new int[] {
-                          0xFF909090,
-                          0xFF383838
-                      }
-                  ));
+                  s.setTrackTintList(
+                      new ColorStateList(
+                          new int[][] {
+                              {android.R.attr.state_checked},
+                              {}
+                          },
+                          new int[] {
+                              0xFF999999,
+                              0xFF383838
+                          }));
 
                   LinearLayout.LayoutParams p =
-                      new LinearLayout.LayoutParams(-1,-2);
+                      new LinearLayout.LayoutParams(
+                          -1,-2);
 
-                  p.setMargins(0,dp(4),0,dp(4));
+                  p.setMargins(
+                      0,dp(4),0,dp(4));
+
                   s.setLayoutParams(p);
 
-                  s.setOnCheckedChangeListener((v,checked)-> {
-                      prefs.edit().putBoolean(key,checked).apply();
-                      preview.invalidate();
-                  });
+                  s.setOnCheckedChangeListener(
+                      (view,checked)-> {
+
+                          prefs.edit()
+                              .putBoolean(key,checked)
+                              .apply();
+
+                          preview.invalidate();
+                      });
 
                   root.addView(s);
-                  return s;
               }
 
-              @Override
-              protected void onCreate(Bundle state) {
-                  super.onCreate(state);
+              void slider(
+                  String label,
+                  String key,
+                  int min,
+                  int max,
+                  int initial) {
 
-                  prefs = getSharedPreferences("pex",MODE_PRIVATE);
+                  int current =
+                      prefs.getInt(key,initial);
 
-                  getWindow().setStatusBarColor(0xFF080808);
-                  getWindow().setNavigationBarColor(0xFF080808);
+                  TextView title = text(
+                      label + ": " + current,
+                      15,white);
 
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setBackgroundColor(0xFF080808);
-
-                  root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(dp(22),dp(24),dp(22),dp(35));
-
-                  scroll.addView(root);
-                  setContentView(scroll);
-
-                  TextView logo = text("PexVisuas",34,white);
-                  logo.setTypeface(Typeface.DEFAULT_BOLD);
-                  root.addView(logo);
-
-                  root.addView(text(
-                      "BLACK & WHITE  /  VERSION 1.0",
-                      12,gray));
-
-                  title("ПРЕДПРОСМОТР");
-
-                  preview = new Preview(this);
-                  preview.setBackground(background(panel,18));
-
-                  root.addView(preview,
-                      new LinearLayout.LayoutParams(-1,dp(190)));
-
-                  title("ПРИЦЕЛ");
-
-                  toggle("Показывать прицел","cross",true);
-                  toggle("Центральная точка","dot",false);
-                  toggle("Чёрная обводка","outline",true);
-
-                  int size = prefs.getInt("size",14);
-
-                  sizeLabel = text(
-                      "Размер прицела: " + size,15,white);
-
-                  root.addView(sizeLabel);
+                  root.addView(title);
 
                   SeekBar seek = new SeekBar(this);
-                  seek.setMax(36);
-                  seek.setProgress(size-4);
+
+                  seek.setMax(max-min);
+
+                  seek.setProgress(
+                      current-min);
 
                   seek.setProgressTintList(
                       ColorStateList.valueOf(white));
@@ -319,171 +344,363 @@ jobs:
                   seek.setOnSeekBarChangeListener(
                       new SeekBar.OnSeekBarChangeListener() {
 
+                      @Override
                       public void onProgressChanged(
-                          SeekBar bar,int progress,boolean user) {
+                          SeekBar bar,
+                          int progress,
+                          boolean user) {
 
-                          int n = progress+4;
-                          prefs.edit().putInt("size",n).apply();
+                          int n=progress+min;
 
-                          sizeLabel.setText(
-                              "Размер прицела: " + n);
+                          prefs.edit()
+                              .putInt(key,n)
+                              .apply();
+
+                          title.setText(
+                              label + ": " + n);
 
                           preview.invalidate();
                       }
 
-                      public void onStartTrackingTouch(SeekBar b) {}
-                      public void onStopTrackingTouch(SeekBar b) {}
+                      @Override
+                      public void onStartTrackingTouch(
+                          SeekBar bar) {}
+
+                      @Override
+                      public void onStopTrackingTouch(
+                          SeekBar bar) {}
                   });
 
                   root.addView(seek);
+              }
 
-                  title("РАСТЯГ — ПРЕДПРОСМОТР");
+              @Override
+              protected void onCreate(Bundle state) {
 
-                  LinearLayout row = new LinearLayout(this);
-                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  super.onCreate(state);
 
-                  String[] names = {
-                      "4:3","5:4","16:10","16:9"
-                  };
+                  prefs=getSharedPreferences(
+                      "pex",MODE_PRIVATE);
 
-                  float[] ratios = {
-                      4f/3f,5f/4f,16f/10f,16f/9f
-                  };
+                  getWindow().setStatusBarColor(black);
 
-                  TextView ratioLabel = text(
+                  getWindow().setNavigationBarColor(
+                      black);
+
+                  ScrollView scroll =
+                      new ScrollView(this);
+
+                  scroll.setBackgroundColor(black);
+                  scroll.setVerticalScrollBarEnabled(false);
+
+                  root=new LinearLayout(this);
+
+                  root.setOrientation(
+                      LinearLayout.VERTICAL);
+
+                  root.setPadding(
+                      dp(22),dp(25),
+                      dp(22),dp(35));
+
+                  scroll.addView(root);
+
+                  setContentView(scroll);
+
+                  TextView logo =
+                      text("PexVisuas",35,white);
+
+                  logo.setTypeface(
+                      Typeface.DEFAULT_BOLD);
+
+                  root.addView(logo);
+
+                  root.addView(text(
+                      "BLACK & WHITE  /  V1.1",
+                      12,gray));
+
+                  section("ПРЕДПРОСМОТР");
+
+                  preview=new Preview(this);
+
+                  preview.setBackground(
+                      bg(panel,20));
+
+                  root.addView(
+                      preview,
+                      new LinearLayout.LayoutParams(
+                          -1,dp(180)));
+
+                  section("ВИЗУАЛЫ");
+
+                  toggle(
+                      "Прицел",
+                      "cross",true);
+
+                  toggle(
+                      "Центральная точка",
+                      "dot",false);
+
+                  toggle(
+                      "Чёрная обводка",
+                      "outline",true);
+
+                  section("НАСТРОЙКА ПРИЦЕЛА");
+
+                  slider(
+                      "Размер",
+                      "size",5,40,14);
+
+                  slider(
+                      "Толщина",
+                      "thickness",1,6,2);
+
+                  slider(
+                      "Расстояние от центра",
+                      "gap",1,12,3);
+
+                  section("РАСТЯГ");
+
+                  TextView ratioLabel=text(
                       "Выбрано: " +
-                      prefs.getString("ratioName","16:9"),
-                      14,gray);
+                      prefs.getString(
+                          "ratioName","16:9"),
+                      15,white);
+
+                  root.addView(ratioLabel);
+
+                  LinearLayout row =
+                      new LinearLayout(this);
+
+                  row.setOrientation(
+                      LinearLayout.HORIZONTAL);
+
+                  String[] names={
+                      "4:3",
+                      "5:4",
+                      "16:10",
+                      "16:9"
+                  };
+
+                  float[] ratios={
+                      4f/3f,
+                      5f/4f,
+                      16f/10f,
+                      16f/9f
+                  };
 
                   for(int i=0;i<names.length;i++) {
 
-                      final int index = i;
-                      Button b = button(names[i],false);
+                      final int index=i;
+
+                      Button b=button(
+                          names[i],false);
 
                       LinearLayout.LayoutParams p =
                           new LinearLayout.LayoutParams(
                               0,dp(48),1f);
 
-                      p.setMargins(dp(3),0,dp(3),0);
+                      p.setMargins(
+                          dp(3),0,dp(3),0);
+
                       b.setLayoutParams(p);
 
                       b.setOnClickListener(v-> {
 
                           prefs.edit()
-                              .putFloat("ratio",ratios[index])
-                              .putString("ratioName",names[index])
+                              .putFloat(
+                                  "ratio",
+                                  ratios[index])
+                              .putString(
+                                  "ratioName",
+                                  names[index])
                               .apply();
 
                           ratioLabel.setText(
-                              "Выбрано: " + names[index]);
+                              "Выбрано: " +
+                              names[index]);
 
                           preview.invalidate();
+
+                          b.animate()
+                              .scaleX(0.92f)
+                              .scaleY(0.92f)
+                              .setDuration(90)
+                              .withEndAction(()-> {
+                                  b.animate()
+                                      .scaleX(1f)
+                                      .scaleY(1f)
+                                      .setDuration(90)
+                                      .start();
+                              })
+                              .start();
                       });
 
                       row.addView(b);
                   }
 
                   root.addView(row);
-                  root.addView(ratioLabel);
 
                   root.addView(text(
-                      "Пропорции меняются только в предпросмотре.",
+                      "Изменяет только предпросмотр внутри приложения.",
                       12,gray));
 
-                  title("УПРАВЛЕНИЕ");
+                  section("УПРАВЛЕНИЕ");
 
-                  status = text("",14,gray);
+                  status=text("",14,gray);
+
                   root.addView(status);
 
-                  Button permission = button(
-                      "Разрешить поверх приложений",false);
+                  Button permission=button(
+                      "Разрешить поверх приложений",
+                      false);
 
                   permission.setOnClickListener(v-> {
 
-                      Intent intent = new Intent(
+                      Intent intent=new Intent(
                           Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                          Uri.parse("package:"+getPackageName()));
+                          Uri.parse(
+                              "package:"+getPackageName()));
 
                       try {
                           startActivity(intent);
                       } catch(Exception e) {
-                          startActivity(new Intent(
-                              Settings.ACTION_SETTINGS));
+                          startActivity(
+                              new Intent(
+                                  Settings.ACTION_SETTINGS));
                       }
                   });
 
                   root.addView(permission);
 
-                  Button start = button(
-                      "ЗАПУСТИТЬ ПРИЦЕЛ",true);
+                  Button start=button(
+                      "ЗАПУСТИТЬ ПРИЦЕЛ",
+                      true);
 
                   start.setOnClickListener(v-> {
 
                       if(!Settings.canDrawOverlays(this)) {
 
-                          Toast.makeText(this,
+                          Toast.makeText(
+                              this,
                               "Сначала разреши показ поверх приложений",
-                              Toast.LENGTH_LONG).show();
+                              Toast.LENGTH_LONG)
+                              .show();
+
                           return;
                       }
 
-                      if(!prefs.getBoolean("cross",true)) {
-                          Toast.makeText(this,
-                              "Включи прицел в настройках",
-                              Toast.LENGTH_SHORT).show();
+                      if(!prefs.getBoolean(
+                          "cross",true)) {
+
+                          Toast.makeText(
+                              this,
+                              "Включи прицел",
+                              Toast.LENGTH_SHORT)
+                              .show();
+
                           return;
                       }
 
-                      Intent service = new Intent(
-                          this,OverlayService.class);
+                      try {
 
-                      startForegroundService(service);
+                          startForegroundService(
+                              new Intent(
+                                  this,
+                                  OverlayService.class));
+
+                      } catch(Exception e) {
+
+                          Toast.makeText(
+                              this,
+                              "Не удалось запустить оверлей",
+                              Toast.LENGTH_LONG)
+                              .show();
+                      }
                   });
 
                   root.addView(start);
 
-                  Button stop = button("ОСТАНОВИТЬ",false);
+                  Button stop=button(
+                      "ОСТАНОВИТЬ",
+                      false);
 
                   stop.setOnClickListener(v-> {
 
-                      stopService(new Intent(
-                          this,OverlayService.class));
+                      stopService(
+                          new Intent(
+                              this,
+                              OverlayService.class));
 
-                      Toast.makeText(this,
+                      Toast.makeText(
+                          this,
                           "Прицел остановлен",
-                          Toast.LENGTH_SHORT).show();
+                          Toast.LENGTH_SHORT)
+                          .show();
                   });
 
                   root.addView(stop);
 
-                  TextView footer = text(
-                      "PexVisuas  •  2026",12,gray);
+                  Button reset=button(
+                      "Сбросить настройки",
+                      false);
 
-                  footer.setGravity(Gravity.CENTER);
-                  footer.setPadding(0,dp(25),0,dp(10));
+                  reset.setOnClickListener(v-> {
+
+                      stopService(
+                          new Intent(
+                              this,
+                              OverlayService.class));
+
+                      prefs.edit()
+                          .clear()
+                          .apply();
+
+                      recreate();
+                  });
+
+                  root.addView(reset);
+
+                  TextView footer=text(
+                      "PexVisuas  •  Black & White",
+                      12,gray);
+
+                  footer.setGravity(
+                      Gravity.CENTER);
+
+                  footer.setPadding(
+                      0,dp(25),0,dp(10));
+
                   root.addView(footer);
 
                   root.setAlpha(0f);
-                  root.animate().alpha(1f)
-                      .setDuration(450).start();
+                  root.setTranslationY(dp(15));
+
+                  root.animate()
+                      .alpha(1f)
+                      .translationY(0)
+                      .setDuration(450)
+                      .start();
 
                   if(Build.VERSION.SDK_INT>=33 &&
                       checkSelfPermission(
                           android.Manifest.permission.POST_NOTIFICATIONS)
-                          != android.content.pm.PackageManager
+                          !=android.content.pm.PackageManager
                               .PERMISSION_GRANTED) {
 
-                      requestPermissions(new String[]{
-                          android.Manifest.permission.POST_NOTIFICATIONS
-                      },10);
+                      requestPermissions(
+                          new String[]{
+                              android.Manifest.permission.POST_NOTIFICATIONS
+                          },10);
                   }
               }
 
               @Override
               protected void onResume() {
+
                   super.onResume();
 
                   if(status!=null) {
+
                       status.setText(
                           Settings.canDrawOverlays(this)
                           ? "Разрешение получено"
@@ -493,10 +710,11 @@ jobs:
 
               class Preview extends View {
 
-                  Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Paint paint=new Paint(
+                      Paint.ANTI_ALIAS_FLAG);
 
-                  Preview(Context c) {
-                      super(c);
+                  Preview(Context context) {
+                      super(context);
                   }
 
                   @Override
@@ -504,40 +722,52 @@ jobs:
 
                       super.onDraw(canvas);
 
-                      float x = getWidth()/2f;
-                      float y = getHeight()/2f;
+                      float x=getWidth()/2f;
+                      float y=getHeight()/2f;
 
-                      float ratio = prefs.getFloat(
+                      float ratio=prefs.getFloat(
                           "ratio",16f/9f);
 
-                      float w = getWidth()*0.84f;
-                      float h = w/ratio;
+                      float w=getWidth()*0.85f;
+                      float h=w/ratio;
 
-                      if(h>getHeight()*0.8f) {
-                          h=getHeight()*0.8f;
+                      if(h>getHeight()*0.82f) {
+                          h=getHeight()*0.82f;
                           w=h*ratio;
                       }
 
-                      paint.setStyle(Paint.Style.FILL);
-                      paint.setColor(0xFF303030);
+                      paint.setStyle(
+                          Paint.Style.FILL);
+
+                      paint.setColor(
+                          0xFF303030);
 
                       canvas.drawRoundRect(
-                          x-w/2,y-h/2,x+w/2,y+h/2,
-                          dp(8),dp(8),paint);
+                          x-w/2,y-h/2,
+                          x+w/2,y+h/2,
+                          dp(10),dp(10),paint);
 
-                      paint.setColor(0xFF555555);
+                      paint.setColor(
+                          0xFF505050);
+
                       paint.setStrokeWidth(1f);
 
                       for(int i=1;i<6;i++) {
+
                           float xx=x-w/2+w*i/6;
+
                           canvas.drawLine(
-                              xx,y-h/2,xx,y+h/2,paint);
+                              xx,y-h/2,
+                              xx,y+h/2,paint);
                       }
 
                       for(int i=1;i<4;i++) {
+
                           float yy=y-h/2+h*i/4;
+
                           canvas.drawLine(
-                              x-w/2,yy,x+w/2,yy,paint);
+                              x-w/2,yy,
+                              x+w/2,yy,paint);
                       }
 
                       Crosshair.draw(
@@ -558,43 +788,77 @@ jobs:
           public class Crosshair {
 
               public static void draw(
-                  Canvas canvas,float x,float y,
-                  SharedPreferences prefs,float density) {
+                  Canvas canvas,
+                  float x,
+                  float y,
+                  SharedPreferences prefs,
+                  float density) {
 
-                  if(!prefs.getBoolean("cross",true)) return;
+                  if(!prefs.getBoolean(
+                      "cross",true)) return;
 
-                  float size=prefs.getInt("size",14)*density;
-                  float gap=3*density;
+                  float size =
+                      prefs.getInt(
+                          "size",14)*density;
 
-                  Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
-                  p.setStrokeCap(Paint.Cap.ROUND);
+                  float gap =
+                      prefs.getInt(
+                          "gap",3)*density;
 
-                  boolean outline=prefs.getBoolean(
-                      "outline",true);
+                  gap=Math.min(
+                      gap,size-density);
+
+                  float thickness =
+                      prefs.getInt(
+                          "thickness",2)*density;
+
+                  Paint p = new Paint(
+                      Paint.ANTI_ALIAS_FLAG);
+
+                  p.setStrokeCap(
+                      Paint.Cap.ROUND);
+
+                  boolean outline =
+                      prefs.getBoolean(
+                          "outline",true);
 
                   for(int i=outline?0:1;i<2;i++) {
 
-                      p.setColor(i==0
-                          ? Color.BLACK : Color.WHITE);
+                      p.setColor(
+                          i==0
+                          ? Color.BLACK
+                          : Color.WHITE);
 
                       p.setStrokeWidth(
-                          (i==0?3.5f:1.7f)*density);
+                          i==0
+                          ? thickness+1.5f*density
+                          : thickness);
 
                       canvas.drawLine(
-                          x-size,y,x-gap,y,p);
+                          x-size,y,
+                          x-gap,y,p);
 
                       canvas.drawLine(
-                          x+gap,y,x+size,y,p);
+                          x+gap,y,
+                          x+size,y,p);
 
                       canvas.drawLine(
-                          x,y-size,x,y-gap,p);
+                          x,y-size,
+                          x,y-gap,p);
 
                       canvas.drawLine(
-                          x,y+gap,x,y+size,p);
+                          x,y+gap,
+                          x,y+size,p);
 
-                      if(prefs.getBoolean("dot",false)) {
-                          canvas.drawCircle(x,y,
-                              (i==0?2.1f:1.2f)*density,p);
+                      if(prefs.getBoolean(
+                          "dot",false)) {
+
+                          canvas.drawCircle(
+                              x,y,
+                              i==0
+                              ? 2.4f*density
+                              : 1.5f*density,
+                              p);
                       }
                   }
               }
@@ -615,6 +879,7 @@ jobs:
 
               WindowManager manager;
               View overlay;
+
               SharedPreferences prefs;
 
               SharedPreferences.OnSharedPreferenceChangeListener
@@ -631,7 +896,8 @@ jobs:
                   super.onCreate();
 
                   NotificationManager nm =
-                      getSystemService(NotificationManager.class);
+                      getSystemService(
+                          NotificationManager.class);
 
                   NotificationChannel channel =
                       new NotificationChannel(
@@ -639,7 +905,8 @@ jobs:
                           "PexVisuas",
                           NotificationManager.IMPORTANCE_LOW);
 
-                  nm.createNotificationChannel(channel);
+                  nm.createNotificationChannel(
+                      channel);
 
                   Intent open = new Intent(
                       this,MainActivity.class);
@@ -654,27 +921,41 @@ jobs:
 
                   stop.setAction("STOP");
 
-                  PendingIntent stopService =
+                  PendingIntent stopAction =
                       PendingIntent.getService(
                           this,2,stop,
                           PendingIntent.FLAG_IMMUTABLE);
 
                   Notification notification =
-                      new Notification.Builder(this,"pex_overlay")
+                      new Notification.Builder(
+                          this,"pex_overlay")
+
                           .setSmallIcon(
                               android.R.drawable.ic_menu_view)
-                          .setContentTitle("PexVisuas")
-                          .setContentText("Прицел включён")
-                          .setContentIntent(openApp)
+
+                          .setContentTitle(
+                              "PexVisuas v1.1")
+
+                          .setContentText(
+                              "Оверлей прицела активен")
+
+                          .setContentIntent(
+                              openApp)
+
                           .setOngoing(true)
+
                           .addAction(
                               android.R.drawable.ic_menu_close_clear_cancel,
-                              "Остановить",stopService)
+                              "Остановить",
+                              stopAction)
+
                           .build();
 
-                  startForeground(11,notification);
+                  startForeground(
+                      11,notification);
 
                   if(!Settings.canDrawOverlays(this)) {
+
                       stopSelf();
                       return;
                   }
@@ -683,52 +964,76 @@ jobs:
                       "pex",MODE_PRIVATE);
 
                   manager=(WindowManager)
-                      getSystemService(WINDOW_SERVICE);
+                      getSystemService(
+                          WINDOW_SERVICE);
 
-                  float density=getResources()
-                      .getDisplayMetrics().density;
+                  float density =
+                      getResources()
+                          .getDisplayMetrics().density;
 
                   overlay=new View(this) {
 
                       @Override
-                      protected void onDraw(Canvas canvas) {
+                      protected void onDraw(
+                          Canvas canvas) {
 
                           Crosshair.draw(
                               canvas,
                               getWidth()/2f,
                               getHeight()/2f,
-                              prefs,density);
+                              prefs,
+                              density);
                       }
                   };
 
-                  int side=Math.round(94*density);
+                  int side=Math.round(
+                      100*density);
 
                   WindowManager.LayoutParams params =
                       new WindowManager.LayoutParams(
-                          side,side,
+                          side,
+                          side,
                           WindowManager.LayoutParams
                               .TYPE_APPLICATION_OVERLAY,
+
                           WindowManager.LayoutParams
                               .FLAG_NOT_FOCUSABLE |
+
                           WindowManager.LayoutParams
                               .FLAG_NOT_TOUCHABLE |
+
                           WindowManager.LayoutParams
                               .FLAG_LAYOUT_IN_SCREEN,
+
                           PixelFormat.TRANSLUCENT);
 
                   params.gravity=Gravity.CENTER;
+
                   params.alpha=0.75f;
 
                   try {
-                      manager.addView(overlay,params);
+
+                      manager.addView(
+                          overlay,params);
+
                   } catch(Exception e) {
+
+                      android.widget.Toast.makeText(
+                          this,
+                          "Не удалось показать прицел",
+                          android.widget.Toast.LENGTH_LONG)
+                          .show();
+
                       stopSelf();
                       return;
                   }
 
                   listener=(preferences,key)-> {
-                      if(overlay!=null)
+
+                      if(overlay!=null) {
+
                           overlay.postInvalidate();
+                      }
                   };
 
                   prefs.registerOnSharedPreferenceChangeListener(
@@ -737,10 +1042,14 @@ jobs:
 
               @Override
               public int onStartCommand(
-                  Intent intent,int flags,int id) {
+                  Intent intent,
+                  int flags,
+                  int id) {
 
                   if(intent!=null &&
-                      "STOP".equals(intent.getAction())) {
+                      "STOP".equals(
+                          intent.getAction())) {
+
                       stopSelf();
                   }
 
@@ -750,30 +1059,42 @@ jobs:
               @Override
               public void onDestroy() {
 
-                  if(prefs!=null && listener!=null) {
+                  if(prefs!=null &&
+                      listener!=null) {
+
                       prefs.unregisterOnSharedPreferenceChangeListener(
                           listener);
                   }
 
-                  if(manager!=null && overlay!=null) {
+                  if(manager!=null &&
+                      overlay!=null) {
+
                       try {
-                          manager.removeView(overlay);
+
+                          manager.removeView(
+                              overlay);
+
                       } catch(Exception ignored) {}
                   }
 
-                  stopForeground(STOP_FOREGROUND_REMOVE);
+                  stopForeground(
+                      STOP_FOREGROUND_REMOVE);
+
                   super.onDestroy();
               }
           }
           EOF
 
-      - name: Build APK
+      - name: Build PexVisuas APK
+        shell: bash
         run: |
-          gradle :app:assembleDebug --no-daemon
+          gradle :app:assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk PexVisuas.apk
 
-      - name: Download PexVisuas
+      - name: Upload PexVisuas APK
         uses: actions/upload-artifact@v4
         with:
-          name: PexVisuas-v1.0
+          name: PexVisuas-v1.1
           path: PexVisuas.apk
+          if-no-files-found: error
+          retention-days: 30
